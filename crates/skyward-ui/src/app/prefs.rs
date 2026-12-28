@@ -20,6 +20,12 @@ pub enum Switch {
     FileTransfer,
     /// Give a computer a root shell over adb.
     Adb,
+    /// Serve the page a computer opens over the WLAN.
+    Wireless,
+    /// Start the phone's own charging service.
+    ChargeFast,
+    /// Also start the program that charges as fast as the phone goes.
+    ChargeSuper,
     /// Compress a backup.
     Compress,
     /// Read a backup back once it is written.

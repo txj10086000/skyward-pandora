@@ -5,7 +5,7 @@
 //! a time zone by its name in the tz database, a part or a place by its
 //! name, so a later version that lists them otherwise reads them the same.
 
-use crate::app::{Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
+use crate::app::{Place, State, SystemZone, CHARGE_TEMPS, SCREEN_OFF, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -58,12 +58,31 @@ pub struct Settings {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The charging section's switches and its battery temperature limit.
+    pub charge: ChargeSettings,
     /// The WLAN's switch is on, and the WLAN comes on again with the
     /// recovery.
     pub wlan: bool,
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
+}
+
+/// The charging section's choices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChargeSettings {
+    /// The phone's own charging service is started.
+    pub fast: bool,
+    /// The program that charges as fast as the phone goes is started too.
+    pub super_fast: bool,
+    /// The battery temperature the fastest charging is held to, in °C.
+    pub temp: u8,
+}
+
+impl Default for ChargeSettings {
+    fn default() -> Self {
+        ChargeSettings { fast: false, super_fast: false, temp: 50 }
+    }
 }
 
 /// The install page's options.
@@ -143,6 +162,11 @@ impl Settings {
             vibration: state.vibration,
             file_transfer: state.file_transfer,
             adb: state.adb,
+            charge: ChargeSettings {
+                fast: state.charge_fast,
+                super_fast: state.charge_super,
+                temp: CHARGE_TEMPS[state.charge_temp.min(CHARGE_TEMPS.len() - 1)],
+            },
             wlan: state.wlan_on,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
@@ -207,6 +231,11 @@ impl Settings {
         }
         state.file_transfer = self.file_transfer;
         state.adb = self.adb;
+        state.charge_fast = self.charge.fast;
+        state.charge_super = self.charge.super_fast;
+        if let Some(at) = CHARGE_TEMPS.iter().position(|temp| *temp == self.charge.temp) {
+            state.charge_temp = at;
+        }
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;

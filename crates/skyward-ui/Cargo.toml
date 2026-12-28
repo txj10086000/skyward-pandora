@@ -9,6 +9,8 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+# A zip offered as a module is read for the record at its root.
+zip = { version = "8.6.0", default-features = false }
 ab_glyph = "0.2.32"
 # The stock status bar's outlines are filled as glyphs are.
 ab_glyph_rasterizer = "0.1.10"

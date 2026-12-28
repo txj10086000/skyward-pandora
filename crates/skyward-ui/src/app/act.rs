@@ -70,11 +70,78 @@ impl App {
                 self.state.follow_system_zone.toggle();
                 self.refresh();
             }
+            // The temperature limit goes round the list the pages show.
+            Action::ChargeTemp => {
+                self.state.charge_temp = (self.state.charge_temp + 1) % CHARGE_TEMPS.len();
+                self.refresh();
+                return vec![Effect::Charge(charge_of(&self.state))];
+            }
+            Action::AppPage(page) => {
+                self.state.apps_page = page;
+                self.refresh();
+                return Vec::new();
+            }
+            Action::AppOpen(index) => {
+                self.state.app_open = Some(index);
+                self.state.app_remove = false;
+                return self.act(Action::Open(Screen::App), now);
+            }
+            Action::AppQueue(off) => {
+                self.refresh();
+                return vec![Effect::AppQueue(off)];
+            }
+            Action::AppExport => {
+                self.refresh();
+                return vec![Effect::AppExport];
+            }
+            Action::AppRemove => {
+                self.state.app_remove = true;
+                self.refresh();
+                return Vec::new();
+            }
+            Action::AppRemoveNo => {
+                self.state.app_remove = false;
+                self.refresh();
+                return Vec::new();
+            }
+            Action::AppRemoveNow => {
+                self.state.app_remove = false;
+                self.refresh();
+                return vec![Effect::AppRemove];
+            }
+            Action::ModuleToggle(index) => {
+                self.refresh();
+                return vec![Effect::ModuleToggle(index)];
+            }
+            Action::ModuleRemove(index) => {
+                self.state.module_remove = Some(index);
+                self.refresh();
+                return Vec::new();
+            }
+            Action::ModuleRemoveNo => {
+                self.state.module_remove = None;
+                self.refresh();
+                return Vec::new();
+            }
+            Action::ModuleRemoveNow => {
+                let Some(index) = self.state.module_remove.take() else {
+                    return Vec::new();
+                };
+                self.refresh();
+                return vec![Effect::ModuleRemove(index)];
+            }
+            Action::ModuleInstall(index) => {
+                self.refresh();
+                return vec![Effect::ModuleInstall(index)];
+            }
             Action::Toggle(switch) => {
                 let on = match switch {
                     Switch::Vibrate => &mut self.state.vibrate,
                     Switch::FileTransfer => &mut self.state.file_transfer,
                     Switch::Adb => &mut self.state.adb,
+                    Switch::Wireless => &mut self.state.wireless_on,
+                    Switch::ChargeFast => &mut self.state.charge_fast,
+                    Switch::ChargeSuper => &mut self.state.charge_super,
                     Switch::Compress => &mut self.state.compress,
                     Switch::Verify => &mut self.state.verify,
                     Switch::Signature => &mut self.state.check_signature,
@@ -90,6 +157,8 @@ impl App {
                 match switch {
                     Switch::FileTransfer => return vec![Effect::FileTransfer(now_on)],
                     Switch::Adb => return vec![Effect::Adb(now_on)],
+                    Switch::Wireless => return vec![Effect::Wireless(now_on)],
+                    Switch::ChargeFast | Switch::ChargeSuper => return vec![Effect::Charge(charge_of(&self.state))],
                     _ => {}
                 }
             }
@@ -1048,5 +1117,15 @@ mod tests {
         app.touch(Touch::Up(0), &f, 0);
         assert_eq!(app.state.held, []);
         assert_eq!(app.state.search, "q");
+    }
+}
+
+/// How the charging section asks the recovery to charge, as `state` holds
+/// it: the fastest charging needs the fast one.
+fn charge_of(state: &State) -> Charge {
+    Charge {
+        fast: state.charge_fast,
+        super_fast: state.charge_fast && state.charge_super,
+        temp: CHARGE_TEMPS[state.charge_temp.min(CHARGE_TEMPS.len() - 1)],
     }
 }

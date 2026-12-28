@@ -2809,6 +2809,7 @@ dependencies = [
  "unicode-script",
  "unicode-width",
  "vt100",
+ "zip 8.6.0",
 ]
 
 [[package]]

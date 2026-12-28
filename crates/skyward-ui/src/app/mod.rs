@@ -129,6 +129,18 @@ pub enum Screen {
     BackupJob,
     /// Tools for the experienced: files, a terminal, the logs.
     Advanced,
+    /// The modules the data partition holds: which the system loads, ones it
+    /// takes in when it next starts, removing one, and installing one from a
+    /// zip in internal storage.
+    Modules,
+    /// The apps the system has installed: turning one off or on, saving its
+    /// package to internal storage, and removing one the owner installed.
+    Apps,
+    /// The one app the list was opened on.
+    App,
+    /// The page a computer opens over the WLAN: what internal storage holds,
+    /// and a place to put files in it.
+    Wireless,
     Files,
     /// One file, and what can be done with it.
     FileInfo,
@@ -275,6 +287,32 @@ pub enum Action {
     Back,
     Theme { dark: bool },
     Toggle(Switch),
+    /// Turn the module at that place in the page's list on or off.
+    ModuleToggle(usize),
+    /// Ask whether to remove the module at that place.
+    ModuleRemove(usize),
+    /// Remove the module asked about.
+    ModuleRemoveNow,
+    /// Keep the module asked about.
+    ModuleRemoveNo,
+    /// Install the zip at that place in the page's list as a module.
+    ModuleInstall(usize),
+    /// Open the app at that place in the list the page showed.
+    AppOpen(usize),
+    /// Show the page of the app list at that place: the list is longer than
+    /// the page it is drawn on, so it is split into pages.
+    AppPage(usize),
+    /// Queue the app the page shows to be turned off, or on, when the
+    /// system next starts.
+    AppQueue(bool),
+    /// Save the app the page shows to internal storage.
+    AppExport,
+    /// Ask whether to remove the app the page shows.
+    AppRemove,
+    AppRemoveNow,
+    AppRemoveNo,
+    /// Move the battery temperature limit on to the next one.
+    ChargeTemp,
     RebootTarget(usize),
     /// Choose or leave out what the wipe page erases.
     WipeItem(Wipe),
@@ -506,6 +544,24 @@ pub enum Shot {
     Held,
 }
 
+/// The port the page a computer opens over the WLAN is served on, which
+/// the page names to the computer.
+pub const WIRELESS_PORT: u16 = 8192;
+
+/// The battery temperatures the charging section cycles through, in °C.
+pub const CHARGE_TEMPS: [u8; 8] = [40, 42, 45, 47, 50, 52, 55, 60];
+
+/// How the charging section asks the recovery to charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Charge {
+    /// The phone's own charging service runs.
+    pub fast: bool,
+    /// The program that charges as fast as the phone goes runs too.
+    pub super_fast: bool,
+    /// The battery temperature the fastest charging is held to, in °C.
+    pub temp: u8,
+}
+
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -525,6 +581,20 @@ pub enum Effect {
     FileTransfer(bool),
     /// Give a computer connected over USB a root shell over adb, or stop.
     Adb(bool),
+    /// Turn the module named on or off, remove it, or install the zip named.
+    ModuleToggle(usize),
+    ModuleRemove(usize),
+    ModuleInstall(usize),
+    /// Queue the app the page shows to be turned off, or on, save its package,
+    /// or remove it.
+    AppQueue(bool),
+    AppExport,
+    AppRemove,
+    /// Serve the page a computer opens over the WLAN, or stop serving it.
+    Wireless(bool),
+    /// Start or stop the phone's own charging services, and hold the
+    /// charger to the battery temperature it names.
+    Charge(Charge),
     /// Start receiving a package over USB.
     Sideload,
     /// Start installing the file at this path from the top of a place,

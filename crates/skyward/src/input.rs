@@ -158,6 +158,23 @@ impl Panel {
     }
 }
 
+/// How far a touch panel reaches, the product of its X and Y spans. The panel
+/// covering the main screen reaches further than one covering a smaller second
+/// screen, in the same units both report.
+fn panel_area(dev: &RawDevice) -> i64 {
+    let (mut x, mut y) = (0i64, 0i64);
+    if let Ok(axes) = dev.get_absinfo() {
+        for (axis, info) in axes {
+            match axis {
+                AbsoluteAxisCode::ABS_MT_POSITION_X => x = i64::from(info.maximum() - info.minimum()),
+                AbsoluteAxisCode::ABS_MT_POSITION_Y => y = i64::from(info.maximum() - info.minimum()),
+                _ => {}
+            }
+        }
+    }
+    x * y
+}
+
 /// The touchscreen and the hardware buttons. /dev/input is watched, so a
 /// device that shows up later, such as a touch panel whose driver module
 /// loads after the UI starts, is picked up when it appears.
@@ -207,11 +224,19 @@ impl Inputs {
         Ok(inputs)
     }
 
-    /// Take in the devices under /dev/input not seen before: the first
-    /// direct multitouch device as the panel, and every device with a
-    /// power, volume or back key as buttons. A panel taken in is told what
-    /// the device description writes to the touchscreen.
+    /// Take in the devices under /dev/input not seen before: the direct
+    /// multitouch device covering the main screen as the panel, and every
+    /// device with a power, volume or back key as buttons. A panel taken in
+    /// is told what the device description writes to the touchscreen.
     fn scan(&mut self) -> Result<()> {
+        // A phone with a second screen, such as the 17 Pro, has a second
+        // direct touch panel for it. Both are direct multitouch, and which
+        // of them /dev/input lists first says nothing about which one covers
+        // the screen the recovery draws on. The main screen's panel reaches
+        // furthest, so every candidate a pass turns up is measured and the
+        // largest wins; a single panel is taken as it is.
+        let mut best: Option<(PathBuf, RawDevice)> = None;
+        let mut best_area = -1;
         for (path, dev) in evdev::raw_stream::enumerate() {
             if !self.seen.insert(path.clone()) {
                 continue;
@@ -223,16 +248,25 @@ impl Inputs {
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
             eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
             if direct && mt && self.panel.is_none() {
-                self.wakeful.add(dev.as_raw_fd())?;
-                self.panel = Some(Panel::new(path, dev)?);
-                for w in &self.touch_writes {
-                    fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
-                    skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
+                let area = panel_area(&dev);
+                if area > best_area {
+                    best_area = area;
+                    best = Some((path, dev));
                 }
             } else if keys {
                 set_nonblocking(dev.as_raw_fd()).context("make buttons non-blocking")?;
                 self.wakeful.add(dev.as_raw_fd())?;
                 self.buttons.push((path, dev));
+            }
+        }
+        if let Some((path, dev)) = best {
+            self.wakeful.add(dev.as_raw_fd())?;
+            let panel = Panel::new(path, dev)?;
+            skyward_sys::kmsg(&format!("touchscreen {:?}: x {:?} y {:?}", panel.dev.name().unwrap_or("?"), panel.x_range, panel.y_range))?;
+            self.panel = Some(panel);
+            for w in &self.touch_writes {
+                fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+                skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
             }
         }
         Ok(())

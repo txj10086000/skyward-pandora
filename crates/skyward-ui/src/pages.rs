@@ -3,7 +3,7 @@ use crate::app::{
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
     Menu, Missing, Part, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
-    ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
+    ADDABLE, BACKUP_PARTS, CHARGE_TEMPS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
 };
 use crate::canvas::Canvas;
 use crate::color::Rgba;
@@ -84,6 +84,10 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::BackupName => backup_name(cx),
         Screen::BackupJob => backup_job(cx),
         Screen::Advanced => advanced(cx),
+        Screen::Modules => modules(cx),
+        Screen::Apps => apps(cx),
+        Screen::App => app_one(cx),
+        Screen::Wireless => wireless(cx),
         Screen::Files => files(cx),
         Screen::FileInfo => file_info(cx),
         Screen::Permissions => permissions(cx),
@@ -390,14 +394,34 @@ pub fn settings(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
     ]);
     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
-    y = widgets::section(&mut c, t, f, general.bottom, "USB");
+    y = widgets::section(&mut c, t, f, general.bottom, l.pick(texts::charge::TITLE));
+    let temp = format!("{} °C", CHARGE_TEMPS[s.charge_temp.min(CHARGE_TEMPS.len() - 1)]);
+    let live = charge_line(cx);
+    let charge = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::charge::FAST)).icon(RED, Icon::Battery).trail(Trail::Switch(s.charge_fast)),
+        Row::new(l.pick(texts::charge::SUPER_FAST)).icon(ORANGE, Icon::Power).trail(Trail::Switch(s.charge_super)),
+        Row::new(l.pick(texts::charge::TEMP_LIMIT)).icon(SLATE, Icon::Battery).trail(Trail::Value(&temp)),
+        Row::new(live.as_str()),
+    ]);
+    out.extend(hits(&charge.rows, &[Action::Toggle(Switch::ChargeFast), Action::Toggle(Switch::ChargeSuper), Action::ChargeTemp]));
+    y = widgets::footnote(&mut c, t, f, charge.bottom, l.pick(texts::charge::NOTE));
+    y = widgets::section(&mut c, t, f, y, "USB");
     let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
     out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
     let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
     out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
     y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
-    y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::apps::TITLE));
+    let apps_rows = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::apps::TITLE)).icon(SLATE, Icon::Install)]);
+    out.extend(hits(&apps_rows.rows, &[Action::Open(Screen::Apps)]));
+    y = widgets::section(&mut c, t, f, apps_rows.bottom, l.pick(texts::modules::TITLE));
+    let modules_rows = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::modules::TITLE)).icon(SLATE, Icon::Layers)]);
+    out.extend(hits(&modules_rows.rows, &[Action::Open(Screen::Modules)]));
+    y = widgets::section(&mut c, t, f, modules_rows.bottom, l.pick(texts::wireless::TITLE));
+    let wireless_rows = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::wireless::TITLE)).icon(GREEN, Icon::Wlan)]);
+    out.extend(hits(&wireless_rows.rows, &[Action::Open(Screen::Wireless)]));
+    y = widgets::section(&mut c, t, f, wireless_rows.bottom, l.pick(texts::settings::DEBUGGING));
     let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
     out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
     y = widgets::section(&mut c, t, f, debug.bottom, l.pick(texts::settings::ABOUT));
@@ -414,6 +438,65 @@ pub fn settings(cx: &Ctx) -> Frame {
     let about = widgets::list(&mut c, t, f, y, &rows);
     out.extend(hits(&about.rows, &opens));
     Frame::new(t, fit(c, t, about.bottom), out, l.pick(texts::page::SETTINGS), top)
+}
+
+/// What the battery holds and what the charger does with it, as the
+/// charging section says it under its switches: the level, how fast it
+/// charges by the power the charger passes, the charger's voltage and
+/// current with the power they make, and the battery's temperature.
+fn charge_line(cx: &Ctx) -> String {
+    let l = cx.state.lang;
+    let Some(b) = cx.info.battery.as_ref() else {
+        return String::new();
+    };
+    let volt = node("/sys/class/power_supply/usb/voltage_now").or(b.voltage.map(|volt| volt as i64)).map(|volt| volt as f64 / 1_000_000.0);
+    let amp = node("/sys/class/power_supply/usb/current_now").filter(|amp| *amp > 0).or_else(current_now).map(|amp| amp as f64 / 1_000_000.0);
+    let watt = match (volt, amp) {
+        (Some(volt), Some(amp)) => volt * amp,
+        _ => 0.0,
+    };
+    // The kernel keeps no fast charging state this phone's charger reports,
+    // so how fast it charges is said by the voltage the charger holds: above
+    // the plain five volts it is fast however little current a full battery
+    // takes, and the power tells when it is the fastest.
+    let mode = if !b.charging() {
+        texts::charge::NOT_CHARGING
+    } else if watt >= FASTEST_WATT {
+        texts::charge::SUPER_FAST
+    } else if volt.is_some_and(|volt| volt >= FAST_VOLT) {
+        texts::charge::FAST
+    } else {
+        texts::charge::CHARGING
+    };
+    let mut out = format!("{}% · {}", b.level, l.pick(mode));
+    if let Some(volt) = volt {
+        out.push_str(&format!(" · {volt:.2} V"));
+        if let Some(amp) = amp {
+            out.push_str(&format!(" / {amp:.2} A · {watt:.1} W"));
+        }
+    }
+    if let Some(t) = b.temp {
+        out.push_str(&format!(" · {:.1} °C", t as f64 / 10.0));
+    }
+    out
+}
+
+/// The voltage at which the charger is held above the plain five volts, and
+/// the power at which charging is said to be the fastest the phone goes.
+const FAST_VOLT: f64 = 6.0;
+const FASTEST_WATT: f64 = 30.0;
+
+/// The battery's current, in µA.
+fn current_now() -> Option<i64> {
+    let text = std::fs::read_to_string("/sys/class/power_supply/battery/current_now").ok()?;
+    text.trim().parse().ok()
+}
+
+/// What a node of the charger's and the battery's files holds, if it holds
+/// a number.
+fn node(path: &str) -> Option<i64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.trim().parse().ok()
 }
 
 /// What the settings page says beside its Skyward update entry: an update
@@ -2302,7 +2385,334 @@ pub fn backup_job(cx: &Ctx) -> Frame {
     Frame { back: job.outcome.is_some(), ..Frame::new(t, fit(c, t, y), out, title, top) }
 }
 
+/// The apps the system has installed, the ones the owner installed first,
+/// each to be opened.
+pub fn apps(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let mut y = top;
+    let mut first = true;
+    let held = if s.data.storage_open() {
+        crate::apps::scan()
+    } else {
+        Err(String::new())
+    };
+    // What the package manager's record could not be read from, where the
+    // list comes from the folders instead.
+    let mut beyond: Option<String> = None;
+    match held {
+        Err(why) => {
+            // The heading the page already carries is not repeated; what
+            // went wrong is named under it, so a file that is missing or
+            // kept from being read says so rather than looking like a data
+            // partition still closed.
+            y = widgets::section_first(&mut c, t, f, top, l.pick(texts::apps::INSTALLED));
+            y = widgets::footnote(&mut c, t, f, y, l.pick(texts::apps::NEEDS_DATA));
+            if !why.is_empty() {
+                y = widgets::footnote(&mut c, t, f, y, &why);
+            }
+        }
+        Ok((list, why)) => {
+            beyond = why;
+            // A page is drawn on three screens, so the list is shown a page at
+            // a time: the rows that fit, then the way to the page before and
+            // the page after. Four hundred apps would otherwise end partway
+            // down the list with nothing to say the rest were below.
+            let m = &t.m;
+            let tall = m.h as f32 * 3.0 - top - m.bottom_margin;
+            let per_page = (tall / m.row_h) as usize;
+            let per_page = per_page.saturating_sub(4).max(6);
+            let pages = list.len().div_ceil(per_page).max(1);
+            let page = s.apps_page.min(pages - 1);
+            let (from, to) = (page * per_page, ((page + 1) * per_page).min(list.len()));
+            // The apps the owner installed come first, under the page's own
+            // heading; a page further down carries on under the section its
+            // rows belong to.
+            if page == 0 && (list.is_empty() || list[0].system) {
+                y = widgets::section_first(&mut c, t, f, top, l.pick(texts::apps::INSTALLED));
+                first = false;
+                if list.is_empty() {
+                    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::apps::NONE));
+                }
+            }
+            let mut at = from;
+            while at < to {
+                // A section's rows are drawn under its heading, and the
+                // heading is drawn again on a page where the section carries
+                // on, so a page never begins with rows nothing names.
+                let system = list[at].system;
+                let mut end = at;
+                while end < to && list[end].system == system {
+                    end += 1;
+                }
+                let label = match (system, page == 0) {
+                    (true, _) => texts::apps::SYSTEM,
+                    (false, true) => texts::apps::INSTALLED,
+                    (false, false) => texts::apps::USER,
+                };
+                y = if first {
+                    first = false;
+                    widgets::section_first(&mut c, t, f, y, l.pick(label))
+                } else {
+                    widgets::section(&mut c, t, f, y, l.pick(label))
+                };
+                let these = &list[at..end];
+                let states: Vec<String> = these
+                    .iter()
+                    .map(|one| match (one.disabled, one.queued) {
+                        (_, Some(true)) => l.pick(texts::apps::QUEUED_OFF).to_string(),
+                        (_, Some(false)) => l.pick(texts::apps::QUEUED_ON).to_string(),
+                        (true, None) => l.pick(texts::apps::TURNED_OFF).to_string(),
+                        (false, None) => String::new(),
+                    })
+                    .collect();
+                let rows: Vec<Row> = these
+                    .iter()
+                    .zip(&states)
+                    .map(|(one, state)| match state.is_empty() {
+                        true => Row::new(one.name.as_str()).trail(Trail::None),
+                        false => Row::new(one.name.as_str()).trail(Trail::Text(state.as_str())),
+                    })
+                    .collect();
+                let asks: Vec<Action> = (at..end).map(Action::AppOpen).collect();
+                let shown = widgets::list(&mut c, t, f, y, &rows);
+                out.extend(hits(&shown.rows, &asks));
+                y = shown.bottom;
+                at = end;
+            }
+            // The way to the pages either side, and which page this is.
+            if pages > 1 {
+                let which = texts::apps::pages(l, page + 1, pages);
+                let mut turns: Vec<Row> = Vec::new();
+                let mut asks: Vec<Action> = Vec::new();
+                if page > 0 {
+                    turns.push(Row::new(l.pick(texts::apps::BEFORE)));
+                    asks.push(Action::AppPage(page - 1));
+                }
+                if page + 1 < pages {
+                    turns.push(Row::new(l.pick(texts::apps::AFTER)).trail(Trail::Text(which.as_str())));
+                    asks.push(Action::AppPage(page + 1));
+                }
+                let shown = widgets::list(&mut c, t, f, y, &turns);
+                out.extend(hits(&shown.rows, &asks));
+                y = shown.bottom;
+                y = widgets::footnote(&mut c, t, f, y, &which);
+            }
+        }
+    }
+    if let Some(why) = &beyond {
+        y = widgets::footnote(&mut c, t, f, y, why);
+    }
+    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::apps::HOW));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::apps::TITLE), top)
+}
+
+/// One app the system has installed: turned off or on when the system next
+/// starts, its package saved, or it removed.
+pub fn app_one(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let held = if s.data.storage_open() {
+        crate::apps::scan()
+    } else {
+        Err(String::new())
+    };
+    let one = match (&held, s.app_open) {
+        (Ok((list, _)), Some(at)) => list.get(at).cloned(),
+        _ => None,
+    };
+    let Some(one) = one else {
+        let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::apps::INSTALLED));
+        widgets::footnote(&mut c, t, f, y, l.pick(texts::apps::NEEDS_DATA));
+        return Frame::new(t, fit(c, t, top), Vec::new(), l.pick(texts::apps::TITLE), top);
+    };
+    let y = widgets::section_first(&mut c, t, f, top, one.name.as_str());
+    let turning = if one.disabled { l.pick(texts::apps::ENABLE) } else { l.pick(texts::apps::DISABLE) };
+    let mut rows = vec![
+        Row::new(turning).icon(SLATE, Icon::Power).trail(Trail::Switch(!one.disabled)),
+        Row::new(l.pick(texts::apps::EXPORT)).icon(SLATE, Icon::Folder),
+    ];
+    let mut asks = vec![Action::AppQueue(!one.disabled), Action::AppExport];
+    if !one.system {
+        rows.push(Row::new(l.pick(texts::apps::UNINSTALL)).icon(RED, Icon::Wipe));
+        asks.push(Action::AppRemove);
+    }
+    let shown = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&shown.rows, &asks));
+    let mut y = widgets::footnote(&mut c, t, f, shown.bottom, one.path.as_str());
+    if let Some(off) = one.queued {
+        y = widgets::footnote(&mut c, t, f, y, l.pick(if off { texts::apps::QUEUED_OFF } else { texts::apps::QUEUED_ON }));
+    }
+    if s.app_remove {
+        y = widgets::section(&mut c, t, f, y, l.pick(texts::apps::ASK));
+        y = widgets::footnote(&mut c, t, f, y, one.name.as_str());
+        let asking = widgets::list(&mut c, t, f, y, &[
+            Row::new(l.pick(texts::apps::YES)).icon(RED, Icon::Wipe),
+            Row::new(l.pick(texts::apps::NO)).icon(SLATE, Icon::More),
+        ]);
+        out.extend(hits(&asking.rows, &[Action::AppRemoveNow, Action::AppRemoveNo]));
+        y = asking.bottom;
+    }
+    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::apps::HOW));
+    Frame::new(t, fit(c, t, y), out, one.name.clone(), top)
+}
+
+/// The modules the data partition holds: the ones the system has and loads,
+/// the ones it takes in when it next starts, the switches that turn one off
+/// or on, the rows that remove one, and the zips that can be installed as
+/// one.
+pub fn modules(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let mut y = top;
+    let mut first = true;
+    let held = if s.data.storage_open() {
+        crate::modules::scan()
+    } else {
+        Err(String::new())
+    };
+    match held {
+        Err(_) => {
+            y = widgets::section_first(&mut c, t, f, top, l.pick(texts::modules::INSTALLED));
+            y = widgets::footnote(&mut c, t, f, y, l.pick(texts::modules::NEEDS_DATA));
+        }
+        Ok(list) => {
+            for update in [false, true] {
+                let these: Vec<(usize, &crate::modules::Module)> =
+                    list.iter().enumerate().filter(|(_, row)| row.update == update).collect();
+                // What waits for the next start is only named when there is
+                // something waiting.
+                if these.is_empty() && update {
+                    continue;
+                }
+                y = if first {
+                    first = false;
+                    widgets::section_first(&mut c, t, f, y, l.pick(texts::modules::INSTALLED))
+                } else {
+                    widgets::section(&mut c, t, f, y, l.pick(texts::modules::UPDATES))
+                };
+                if these.is_empty() {
+                    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::modules::EMPTY));
+                    continue;
+                }
+                let mut rows = Vec::new();
+                let mut acts = Vec::new();
+                for (at, row) in these {
+                    rows.push(if update {
+                        Row::new(row.name.as_str())
+                            .subtitle(row.version.as_str())
+                            .icon(SLATE, Icon::Install)
+                            .trail(Trail::Value(l.pick(texts::modules::TAKEN_IN)))
+                    } else {
+                        Row::new(row.name.as_str())
+                            .subtitle(row.version.as_str())
+                            .icon(SLATE, Icon::Layers)
+                            .trail(Trail::Switch(row.enabled))
+                    });
+                    // A switch on a module the system has turns it off or on.
+                    acts.push(if update { Action::Open(Screen::Modules) } else { Action::ModuleToggle(at) });
+                }
+                let shown = widgets::list(&mut c, t, f, y, &rows);
+                out.extend(hits(&shown.rows, &acts));
+                y = shown.bottom;
+            }
+            // A module is removed only after a tap asks to, and its own row
+            // says which one. What waits for the next start is the system's
+            // to take in, not this page's to remove.
+            let gone: Vec<(usize, &crate::modules::Module)> =
+                list.iter().enumerate().filter(|(_, row)| !row.update).collect();
+            if !gone.is_empty() {
+                let labels: Vec<String> = gone
+                    .iter()
+                    .map(|(_, row)| format!("{} {}", l.pick(texts::modules::REMOVE), row.name))
+                    .collect();
+                let rows: Vec<Row> = labels.iter().map(|label| Row::new(label.as_str()).icon(RED, Icon::Wipe)).collect();
+                let asks: Vec<Action> = gone.iter().map(|(at, _)| Action::ModuleRemove(*at)).collect();
+                y = widgets::section(&mut c, t, f, y, l.pick(texts::modules::REMOVE));
+                let shown = widgets::list(&mut c, t, f, y, &rows);
+                out.extend(hits(&shown.rows, &asks));
+                y = shown.bottom;
+            }
+            if let Some(at) = s.module_remove {
+                if let Some(module) = list.get(at) {
+                    y = widgets::section(&mut c, t, f, y, l.pick(texts::modules::ASK));
+                    y = widgets::footnote(&mut c, t, f, y, module.name.as_str());
+                    let asking = widgets::list(&mut c, t, f, y, &[
+                        Row::new(l.pick(texts::modules::YES)).icon(RED, Icon::Wipe),
+                        Row::new(l.pick(texts::modules::NO)).icon(SLATE, Icon::More),
+                    ]);
+                    out.extend(hits(&asking.rows, &[Action::ModuleRemoveNow, Action::ModuleRemoveNo]));
+                    y = asking.bottom;
+                }
+            }
+        }
+    }
+    // The zips in internal storage that can be installed as a module.
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::modules::INSTALL));
+    if !s.data.storage_open() {
+        y = widgets::footnote(&mut c, t, f, y, l.pick(texts::modules::NEEDS_STORAGE));
+    } else {
+        let zips = crate::modules::zips();
+        if zips.is_empty() {
+            y = widgets::footnote(&mut c, t, f, y, l.pick(texts::modules::NO_ZIPS));
+        } else {
+            let names: Vec<String> = zips
+                .iter()
+                .map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+                .collect();
+            let rows: Vec<Row> = names.iter().map(|name| Row::new(name.as_str()).icon(SLATE, Icon::Install)).collect();
+            let asks: Vec<Action> = (0..zips.len()).map(Action::ModuleInstall).collect();
+            let shown = widgets::list(&mut c, t, f, y, &rows);
+            out.extend(hits(&shown.rows, &asks));
+            y = shown.bottom;
+        }
+    }
+    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::modules::NOTE));
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::modules::TITLE), top)
+}
+
 /// Tools for the experienced.
+/// The page a computer opens over the WLAN: whether it is served, the
+/// address to open, and what internal storage is open to it.
+pub fn wireless(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::wireless::TITLE));
+    let at = match wireless_address() {
+        Some(at) => at,
+        None => l.pick(texts::wireless::NO_WLAN).to_string(),
+    };
+    let rows = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::wireless::SERVE)).icon(GREEN, Icon::Wlan).trail(Trail::Switch(s.wireless_on)),
+        Row::new(at.as_str()).icon(SLATE, Icon::Globe),
+    ]);
+    out.extend(hits(&rows.rows, &[Action::Toggle(Switch::Wireless)]));
+    y = widgets::footnote(&mut c, t, f, rows.bottom, l.pick(texts::wireless::NOTE));
+    if !s.data.storage_open() {
+        y = widgets::footnote(&mut c, t, f, y, l.pick(texts::wireless::NEEDS_DATA));
+    }
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::wireless::TITLE), top)
+}
+
+/// The address the page is opened at, once the phone is on a network.
+fn wireless_address() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(("8.8.8.8", 80)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    match ip.is_loopback() || ip.is_unspecified() {
+        true => None,
+        false => Some(format!("{ip}:{}", crate::app::WIRELESS_PORT)),
+    }
+}
+
 pub fn advanced(cx: &Ctx) -> Frame {
     let (t, f, l) = (cx.t, cx.f, cx.state.lang);
     let mut c = page(cx);

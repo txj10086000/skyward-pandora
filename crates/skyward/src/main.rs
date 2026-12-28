@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "android")]
 mod backup;
+mod charge_control;
+mod apps;
+mod modules;
+mod wireless;
 #[cfg(target_os = "android")]
 mod decrypt;
 #[cfg(target_os = "android")]
@@ -227,6 +231,12 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // A panic ends the program where it stands: what it said has to reach
+    // the log, or a restart looks like nothing happened. The message carries
+    // the file and line it came from.
+    std::panic::set_hook(Box::new(|info| {
+        let _ = skyward_sys::kmsg(&format!("panicked: {info}"));
+    }));
     // init starts the recovery service by path with no arguments.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();

@@ -151,7 +151,15 @@ impl Worker {
                 back,
                 tell,
             };
-            s.run(&asked);
+            // A panic here would leave the screen saying the WLAN is still
+            // starting, with the thread that was to say otherwise gone.
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(&asked)));
+            if let Err(why) = stopped {
+                let what = why.downcast_ref::<&str>().map(|one| (*one).to_string()).or_else(|| why.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic".to_string());
+                let _ = skyward_sys::kmsg(&format!("the WLAN thread stopped: {what}"));
+                s.state.power = Power::Failed(what);
+                s.tell.tell(Report::Wlan(s.state.clone()));
+            }
         })?;
         Ok(Worker { inbox, worker })
     }
@@ -749,10 +757,12 @@ impl Station {
 /// interface up.
 fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
     let net = Path::new("/sys/class/net").join(&cfg.interface);
+    let _ = skyward_sys::kmsg(&format!("wlan: bringing up {}, there already: {}", cfg.interface, net.exists()));
     if !net.exists() {
         for file in &cfg.firmware {
             place(file)?;
         }
+        let _ = skyward_sys::kmsg(&format!("wlan: loading {:?} from {:?}", cfg.modules, modules));
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }
@@ -765,6 +775,7 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         ensure!(Instant::now() < until, "the driver made no {} in {} seconds", cfg.interface, INTERFACE_WAIT.as_secs());
         thread::sleep(INTERFACE_POLL);
     }
+    let _ = skyward_sys::kmsg(&format!("wlan: {} is there, taking it up", cfg.interface));
     // The driver makes its interface before it will take it up: on a cold
     // start it is still handing the chip its firmware, and the open answers
     // busy until that ends, seconds after the interface appears. Waiting
@@ -800,11 +811,31 @@ fn place(file: &Firmware) -> Result<()> {
     let bytes = match &file.partition {
         None => held(Path::new(&file.path)).with_context(|| format!("read {}", file.path))?,
         Some(partition) => {
-            let at = Path::new(PARTITIONS).join(partition);
-            fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-            skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join(partition), &at)?;
+            // A partition the recovery mounts already, as persist is for the
+            // phone's keys and its own files, is read where it is: the kernel
+            // refuses a second mount of the same filesystem, whatever type it
+            // is asked for.
+            let device = Path::new(skyward_block::BY_NAME).join(partition);
+            let shown = skyward_block::devnum(&device)
+                .ok()
+                .and_then(|number| skyward_block::mount::points_of(number).ok())
+                .and_then(|points| points.into_iter().next());
+            let (at, made) = match shown {
+                Some(at) => {
+                    skyward_sys::kmsg(&format!("wlan: {partition} is mounted on {} already", at.display()))?;
+                    (at, false)
+                }
+                None => {
+                    let at = Path::new(PARTITIONS).join(partition);
+                    fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
+                    skyward_block::mount::mount_ro(&device, &at)?;
+                    (at, true)
+                }
+            };
             let read = held(&at.join(&file.path)).with_context(|| format!("read {} on {partition}", file.path));
-            skyward_block::mount::umount(&at)?;
+            if made {
+                skyward_block::mount::umount(&at)?;
+            }
             read?
         }
     };
@@ -835,6 +866,7 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     if let Some(dir) = libraries {
         path.push(dir.to_string_lossy().into_owned());
     }
+    let _ = skyward_sys::kmsg(&format!("wlan: starting {}", cfg.supplicant));
     let mut child = Process::new(&cfg.supplicant)
         .args(["-i", &cfg.interface, "-D", "nl80211", "-c"])
         .arg(&settings)
@@ -856,6 +888,7 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         }
         thread::sleep(Duration::from_millis(100));
     }
+    let _ = skyward_sys::kmsg(&format!("wlan: the supplicant's socket is at {}", socket.display()));
     Ok(child)
 }
 

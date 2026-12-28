@@ -54,6 +54,25 @@ pub struct State {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The page a computer opens over the WLAN is served.
+    pub wireless_on: bool,
+    /// The module the page asks whether to remove, by its place in the list
+    /// it showed.
+    pub module_remove: Option<usize>,
+    /// The app the page shows, by its place in the list it showed.
+    pub app_open: Option<usize>,
+    /// The page of the app list shown: a page holds as many rows as fit on
+    /// the three screens it is drawn on, and the rest are on the pages after.
+    pub apps_page: usize,
+    /// The page asks whether to remove that app.
+    pub app_remove: bool,
+    /// The phone's own charging service is started.
+    pub charge_fast: bool,
+    /// Also the program that charges the phone as fast as it goes.
+    pub charge_super: bool,
+    /// The battery temperature the charging section holds to, by its place
+    /// in [`CHARGE_TEMPS`].
+    pub charge_temp: usize,
     pub reboot: usize,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
@@ -283,6 +302,14 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             adb: true,
+            wireless_on: false,
+            module_remove: None,
+            app_open: None,
+            apps_page: 0,
+            app_remove: false,
+            charge_fast: false,
+            charge_super: false,
+            charge_temp: 4,
             reboot: 0,
             wipe: [false; WIPES.len()],
             keep_backups: true,

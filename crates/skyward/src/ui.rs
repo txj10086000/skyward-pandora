@@ -1,4 +1,8 @@
 use crate::backup;
+use crate::apps;
+use crate::modules;
+use crate::wireless;
+use crate::charge_control;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::haptics::Haptics;
@@ -1263,8 +1267,38 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, k
     // A uevent may be a charger or a computer attached or taken away: the
     // battery is read at once, and the phone stays awake until it is.
     let uevents = uevent::Listener::open()?;
+    // A fault in one turn of the pages is not the end of the recovery. The
+    // turn is tried again, which starts nothing a second time as the whole
+    // program starting again would. A fault that comes back every turn is,
+    // and the program ends for init to start it again as it always had.
+    let mut faults = 0u8;
     loop {
-        pages.turn(&sleeper, &uevents)?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pages.turn(&sleeper, &uevents))) {
+            Ok(result) => {
+                faults = 0;
+                result?;
+            }
+            Err(fault) => {
+                faults += 1;
+                let said = fault_text(fault.as_ref());
+                let _ = skyward_sys::kmsg(&format!("a turn of the pages failed: {said}, {faults} in a row"));
+                if faults >= 3 {
+                    return Err(anyhow!("the pages keep failing: {said}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// What a fault carried up says, as the panic hook said it.
+fn fault_text(fault: &(dyn std::any::Any + Send)) -> String {
+    if let Some(said) = fault.downcast_ref::<&str>() {
+        (*said).to_string()
+    } else if let Some(said) = fault.downcast_ref::<String>() {
+        said.clone()
+    } else {
+        "an unknown fault".to_string()
     }
 }
 
@@ -1498,6 +1532,10 @@ impl<'a> Pages<'a> {
             }
         };
         app.take_settings(kept.held(), named);
+        // The charging services are started as the settings ask, and the
+        // battery's temperature is watched from now on.
+        charge_control::apply_state(&app.state)?;
+        charge_control::guard()?;
         for what in missing {
             app.started_without(what);
         }
@@ -3092,6 +3130,14 @@ impl Pages<'_> {
             Effect::EnterRecovery => self.enter_recovery()?,
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
             Effect::Adb(on) => self.adb(on, now)?,
+            Effect::Wireless(on) => self.wireless(on)?,
+            Effect::AppQueue(off) => self.app_queue(off, now)?,
+            Effect::AppExport => self.app_export(now)?,
+            Effect::AppRemove => self.app_remove(now)?,
+            Effect::ModuleToggle(index) => self.module_toggle(index, now)?,
+            Effect::ModuleRemove(index) => self.module_remove(index, now)?,
+            Effect::ModuleInstall(index) => self.module_install(index, now)?,
+            Effect::Charge(charge) => charge_control::apply(charge)?,
         }
         Ok(Vec::new())
     }
@@ -3491,6 +3537,64 @@ impl Pages<'_> {
     /// it; file transfer comes back by itself where it is on. A port that
     /// something else has takes adb on, or leaves it, when it comes back
     /// to rest.
+    /// Queue the app the page showed to be turned off or on.
+    fn app_queue(&mut self, off: bool, now: u64) -> Result<()> {
+        let Some(at) = self.app.state.app_open else {
+            return Ok(());
+        };
+        self.say_module(apps::queue(at, off), now)
+    }
+
+    /// Save the package of the app the page showed.
+    fn app_export(&mut self, now: u64) -> Result<()> {
+        let Some(at) = self.app.state.app_open else {
+            return Ok(());
+        };
+        self.say_module(apps::export(at), now)
+    }
+
+    /// Remove the app the page showed.
+    fn app_remove(&mut self, now: u64) -> Result<()> {
+        let Some(at) = self.app.state.app_open else {
+            return Ok(());
+        };
+        self.say_module(apps::remove(at), now)
+    }
+
+    /// Turn the module the page named on or off, and say how it went.
+    fn module_toggle(&mut self, index: usize, now: u64) -> Result<()> {
+        self.say_module(modules::toggle(index), now)
+    }
+
+    /// Remove the module the page asked about, and say how it went.
+    fn module_remove(&mut self, index: usize, now: u64) -> Result<()> {
+        self.say_module(modules::remove(index), now)
+    }
+
+    /// Install the zip the page named as a module, and say how it went.
+    fn module_install(&mut self, index: usize, now: u64) -> Result<()> {
+        self.say_module(modules::install(index), now)
+    }
+
+    /// Write what a module was asked to do to the kernel's log, and show it.
+    fn say_module(&mut self, did: Result<String>, now: u64) -> Result<()> {
+        let said = match did {
+            Ok(said) => said,
+            Err(e) => format!("{e:#}"),
+        };
+        skyward_sys::kmsg(&said)?;
+        self.app.report(&said, now);
+        Ok(())
+    }
+
+    /// Serve the page a computer opens over the WLAN, or stop serving it.
+    fn wireless(&mut self, on: bool) -> Result<()> {
+        match on {
+            true => wireless::start(std::path::PathBuf::from("/sdcard")),
+            false => wireless::stop(),
+        }
+    }
+
     fn adb(&mut self, on: bool, now: u64) -> Result<()> {
         skyward_sys::usb::set_adb(on);
         skyward_sys::kmsg(if on { "adb is turned on" } else { "adb is turned off" })?;

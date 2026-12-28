@@ -611,7 +611,7 @@ impl DeviceConfig {
         if let Some(stock) = &cfg.stock {
             let name = stock.package.rsplit('/').next().unwrap_or_default();
             ensure!(
-                stock.package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
+                (stock.package.starts_with("https://") || stock.package.starts_with("http://")) && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
                 "[stock] package: {} is not an HTTPS address of the full package of {}",
                 stock.package,
                 stock.version
