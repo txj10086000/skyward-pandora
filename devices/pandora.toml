@@ -84,13 +84,14 @@ probe = "http://connect.rom.miui.com/generate_204"
 [update]
 server = "https://update.miui.com/updates/miotaV3.php"
 
-# The stock build the recovery is made on: the Chinese system's OS4.0.4.0,
+# The stock build the recovery is made on: the Chinese system's OS4.0.10.0,
 # whose full update package on the phone maker's own download server holds
-# the recovery partition the recovery is built on top of.
+# the recovery partition the recovery is built on top of. Earlier releases
+# (up to rec-50) were packed on OS4.0.4.0's recovery instead.
 [stock]
-version = "OS4.0.4.0.XBLCNXM"
-package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.4.0.XBLCNXM/pandora-ota_full-OS4.0.4.0.XBLCNXM-user-17.0-8b5f4d5781.zip"
-recovery = "98aa593c95e9cd3a79f9cbd95f49e240f9dda482640083a3e89ff4d3164d0852"
+version = "OS4.0.10.0.XBLCNXM"
+package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.10.0.XBLCNXM/pandora-ota_full-OS4.0.10.0.XBLCNXM-user-17.0-2d898abc2b.zip"
+recovery = "ac93e4ffa3f06b97e72e78aa6c6dba039854e5ca6769f2bbd51007d3ef8b7ef6"
 
 # qcom-hv-haptics (qcom,hv-haptics in its dtbo), with the click made from
 # samples at the motor's resonant frequency as on the 17 Ultra. The
@@ -115,3 +116,29 @@ data_skipped = [
     "vendor/fpdata",
     "vendor/misc/mi_fp",
 ]
+
+# UDC fallback, started before the watch below so that adb has a controller
+# bound when the UI asks for a usb function. init.recovery.qcom.rc sets
+# sys.usb.controller from ro.boot.usbcontroller; on the boot paths where that
+# parameter is empty, init.rc's write to .../UDC "" fails and adb never
+# appears. The script only fills it in when it is empty, and does not guess
+# when /sys/class/udc holds more than one controller.
+[[service]]
+path = "/system/bin/sh"
+args = ["/skyward/root/adbfix.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system"]
+
+# USB drive watchdog. This is the entry every program of a device starts
+# from: system-init's bring_up() starts these in order, and keeps restarting
+# the ones that are not oneshot. With no oneshot it stays up, so a plugged
+# drive gets remounted rw and an unplugged one gets unmounted without anyone
+# opening the menu. Not oneshot, so Skyward supervises it.
+[[service]]
+path = "/system/bin/sh"
+args = ["/skyward/root/usbwatch.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+user = "root"
+groups = ["root", "system"]
